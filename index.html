@@ -48,7 +48,12 @@ aside h2{font-size:12px;margin:0 0 6px;color:var(--dim);font-weight:600;letter-s
 .grid input,.grid select{width:100%}
 #cmd{width:100%;font:14px ui-monospace,Menlo,Consolas,monospace;text-transform:uppercase}
 #log{font:12px/1.45 ui-monospace,Menlo,Consolas,monospace;max-height:190px;overflow:auto;border:1px solid var(--line);border-radius:6px;padding:6px 8px;background:#10161c}
-#log div.err{color:var(--warn)}#log div.ok{color:var(--tag)}#log div.msg{color:var(--ink)}
+#log div.err,#tpLog div.err{color:var(--warn)}#log div.ok,#tpLog div.ok{color:var(--tag)}#log div.msg,#tpLog div.msg{color:var(--ink)}#log div.req,#tpLog div.req{color:var(--acc);font-weight:600}
+#tp{display:none;position:absolute;left:10px;bottom:44px;width:min(480px,calc(100% - 20px));background:rgba(21,28,35,.94);border:1px solid var(--line);border-radius:8px;padding:8px;z-index:5}
+body.self.atc:not(.viewer) #tp{display:block}
+body.self #joinCard{display:none!important}
+#tpLog{font:12px/1.45 ui-monospace,Menlo,Consolas,monospace;height:120px;overflow:auto;margin-bottom:6px}
+#tp input{width:100%}
 #list{width:100%;border-collapse:collapse;font:12px ui-monospace,Menlo,Consolas,monospace}
 #list td{padding:3px 4px;border-bottom:1px solid var(--line);cursor:pointer}
 #list tr:hover td{background:#1c252e}#list tr.sel td{background:#203241}
@@ -101,6 +106,7 @@ aside h2{font-size:12px;margin:0 0 6px;color:var(--dim);font-weight:600;letter-s
       <div id="joinMsg" class="note" role="status">Ask the instructor for the code shown under Session on their screen.</div>
     </div>
     <div id="badge" hidden><span id="badgeTxt"></span><button id="leaveBtn">Leave</button></div>
+    <div id="tp"><div id="tpLog" role="log" aria-live="polite"></div><input id="tpCmd" autocomplete="off" spellcheck="false" placeholder="DAL123 TAXI Q P HS 30L   then Enter" aria-label="Command"></div>
     <div id="credit">Map data © OpenStreetMap contributors (ODbL). Runway and taxiway positions are surveyed community data; taxiway widths and gate-to-taxiway pushback links are approximate.</div>
     <div id="scale"><span id="scaleTxt"></span><i id="scaleBar"></i></div>
   </div>
@@ -118,6 +124,15 @@ aside h2{font-size:12px;margin:0 0 6px;color:var(--dim);font-weight:600;letter-s
         <div class="row"><button id="copyCode">Copy code</button><button id="endSess">End session</button></div>
       </div>
       <div id="netMsg" class="note" role="status"></div>
+    </section>
+    <section>
+      <h2>Self training</h2>
+      <div class="grid">
+        <button id="stToggle" class="wide" aria-pressed="false">Self training: off</button>
+        <label>Departure runway<select id="stDep"></select></label>
+        <label>Options<span style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--ink)"><span><input type="checkbox" id="stAuto" style="width:auto"> Auto arrivals</span><span><input type="checkbox" id="stSpeak" style="width:auto" checked> Speak requests</span></span></label>
+      </div>
+      <p class="note">Planes call you with requests (push, taxi, crossing, ready for departure). Switch to Controller and answer by typing. Fill the ramp first.</p>
     </section>
     <section>
       <h2>Spawn aircraft</h2>
@@ -327,9 +342,10 @@ function holdStops(p,pieces,cleared){let best=null,base=0;
     base+=pc.s1-pc.s0}
   return best}
 /* ================= commands ================= */
-const logEl=document.getElementById('log');
+const logEl=document.getElementById('log'),tpLog=document.getElementById('tpLog');
 let quietSay=false;
-function say(t,k='msg'){if(quietSay&&k!=='ok')return;const d=document.createElement('div');d.className=k;const m=Math.floor(simT/60),s=Math.floor(simT%60);d.textContent=String(m).padStart(2,'0')+':'+String(s).padStart(2,'0')+'  '+t;logEl.appendChild(d);while(logEl.children.length>60)logEl.removeChild(logEl.firstChild);logEl.scrollTop=logEl.scrollHeight}
+function say(t,k='msg'){if(quietSay&&k!=='ok')return;const d=document.createElement('div');d.className=k;const m=Math.floor(simT/60),s=Math.floor(simT%60);d.textContent=String(m).padStart(2,'0')+':'+String(s).padStart(2,'0')+'  '+t;logEl.appendChild(d);while(logEl.children.length>60)logEl.removeChild(logEl.firstChild);logEl.scrollTop=logEl.scrollHeight;
+  const d2=d.cloneNode(true);tpLog.appendChild(d2);while(tpLog.children.length>50)tpLog.removeChild(tpLog.firstChild);tpLog.scrollTop=tpLog.scrollHeight}
 function startPath(p,path,reason,extra={}){p.path=path;p.ps=0;p.stopReason=reason;p.cleared=extra.cleared||new Set();p.mode=extra.mode||'taxi';p.gw=p.gw;p.parkTo=null}
 /* default hold point for "HS <runway>": full length, unless the instructor names the intersection taxiway */
 const ENTRY={'30L':{A:'A1',B:'A1',W:'W1'},'30R':{P:'P1'},'12L':{P:'P10',Q:'P10',R:'R10'},'12R':{A:'A10',B:'A10',Y:'W10',W:'W10'},'17':{L:'L10',K:'K10',W:'K10'},'4':{'*':'K'},'22':{'*':'C10'}};
@@ -582,6 +598,62 @@ function cmdExit(p,args){
   const pl=planExit(p,g,p.arrRwy,tauNow,p.v,want);
   if(!pl)return say(p.cs+' cannot make '+want+': it is behind the aircraft, too close to stop for, or does not leave runway '+p.arrRwy+'.','err');
   p.path=pl.path;p.ps=0;p.sTurn=pl.sTurn;p.exitName=pl.exitName;say(p.cs+' will exit '+pl.exitName+'.','ok')}
+
+/* ================= self training ================= */
+const ST={on:false,speak:true,auto:false,dep:'30L',lastReq:-99,nextArr:0};
+const SPK_AIR={DAL:'Delta',SWA:'Southwest',SCX:'Sun Country',UAL:'United',AAL:'American',FFT:'Frontier',JBU:'JetBlue',ASA:'Alaska',EDV:'Endeavor',SKW:'Sky West',ENY:'Envoy',QXE:'Horizon',ACA:'Air Canada',EIN:'Shamrock'};
+const NATO={A:'Alpha',B:'Bravo',C:'Charlie',D:'Delta',E:'Echo',F:'Foxtrot',G:'Golf',H:'Hotel',I:'India',J:'Juliet',K:'Kilo',L:'Lima',M:'Mike',N:'November',O:'Oscar',P:'Papa',Q:'Quebec',R:'Romeo',S:'Sierra',T:'Tango',U:'Uniform',V:'Victor',W:'Whiskey',X:'X-ray',Y:'Yankee',Z:'Zulu'};
+const DIG=['zero','one','two','three','four','five','six','seven','eight','niner'];
+const spkStr=s=>[...s].map(c=>/\d/.test(c)?DIG[+c]:(NATO[c]||c)).join(' ');
+function spkCS(cs){const m=/^([A-Z]{3})(\d+)$/.exec(cs);if(m&&SPK_AIR[m[1]])return SPK_AIR[m[1]]+' '+spkStr(m[2]);return spkStr(cs)}
+function spkRwy(r){const m=/^(\d+)([LRC]?)$/.exec(r);if(!m)return r;const n=m[1].length<2?'0'+m[1]:m[1];return spkStr(n)+({L:' left',R:' right',C:' center'}[m[2]]||'')}
+function reqKey(p){
+  if(p.mode==='gate'&&p.stand)return /^GA/.test(p.stand.ref)?'gataxi':'push';
+  if(p.mode!=='idle'||p.path||p.v>0.05||p.de==null||p.twrPend)return null;
+  const r=p.stopReason||'';
+  if(r==='push')return 'taxi';
+  if(r.startsWith('vacate'))return 'vacated';
+  if(r.startsWith('cross'))return 'crossclear';
+  if(r.startsWith('hold '))return r.slice(5).split('/').some(x=>rwyName(x)===ST.dep)?'ready':'cross';
+  if(r==='end')return 'further';
+  return null}
+function reqText(p,k){
+  const hr=(p.stopReason||'').replace(/^\w+ /,'').split('/');const rw=hr.find(x=>rwyName(x)===ST.dep)||hr[0];
+  const tn=p.de!=null&&E[p.de>>1].name;
+  switch(k){
+    case 'push':return{t:'at gate '+p.stand.ref+', request push and start',s:'at gate '+spkStr(p.stand.ref)+', request push and start'};
+    case 'gataxi':return{t:'at '+p.stand.ref+', ready to taxi, runway '+ST.dep,s:'at general aviation, ready to taxi, runway '+spkRwy(ST.dep)};
+    case 'taxi':return{t:'ready to taxi, runway '+ST.dep,s:'ready to taxi, runway '+spkRwy(ST.dep)};
+    case 'vacated':return{t:'clear of runway '+rw+', request taxi to '+(p.pref?'gate '+p.pref:'the gate'),s:'clear of runway '+spkRwy(rw)+', request taxi to '+(p.pref?'gate '+spkStr(p.pref):'the gate')};
+    case 'crossclear':return{t:'clear of runway '+rw+', request further taxi',s:'clear of runway '+spkRwy(rw)+', request further taxi'};
+    case 'ready':return{t:'holding short of runway '+rw+', ready for departure',s:'holding short of runway '+spkRwy(rw)+', ready for departure'};
+    case 'cross':return{t:'holding short of runway '+rw+', request crossing',s:'holding short of runway '+spkRwy(rw)+', request crossing'};
+    default:return{t:'at the end of '+(tn||'the taxiway')+', request further taxi',s:'at the end of '+(tn?spkStr(tn):'the taxiway')+', request further taxi'}}}
+function speakReq(txt){if(!ST.speak)return;try{const u=new SpeechSynthesisUtterance(txt);u.rate=1.08;speechSynthesis.speak(u)}catch(e){}}
+function issueReq(p,k,again){
+  const q=reqText(p,k);p.act=true;p.asked=true;p.askT=simT;ST.lastReq=simT;
+  say(p.cs+' ('+p.type+'): '+(again?'still ':'')+q.t+'.','req');
+  speakReq('Minneapolis ground, '+spkCS(p.cs)+', '+(again?'still ':'')+q.s+'.')}
+function selfStep(){
+  if(!ST.on||netMode==='viewer')return;
+  if(ST.auto&&simT>=ST.nextArr){ST.nextArr=simT+110+Math.random()*100;if(planes.size<46){quietSay=true;try{spawnArrival({rwy:document.getElementById('arRw').value,gate:''})}finally{quietSay=false}}}
+  let waiting=0;const list=[...planes.values()];
+  for(const p of list){const k=reqKey(p);if(!k){p.rk=null;p.asked=false;continue}
+    if(p.rk!==k){p.rk=k;p.asked=false;p.rAt=simT+(k==='push'||k==='gataxi'?8+Math.random()*170:4+Math.random()*9)}
+    if(p.asked)waiting++}
+  for(const p of list){if(!p.rk)continue;
+    if(p.asked){if(simT-p.askT>120&&simT>=ST.lastReq+8){issueReq(p,p.rk,true)}continue}
+    if(simT>=p.rAt&&simT>=ST.lastReq+7&&waiting<3){issueReq(p,p.rk,false);waiting++}}}
+function setSelf(on){ST.on=on;document.body.classList.toggle('self',on);
+  const b=document.getElementById('stToggle');b.setAttribute('aria-pressed',on);b.textContent='Self training: '+(on?'on':'off');
+  if(on){ST.nextArr=simT+20;say('Self training on. Planes will call you. Switch to Controller to answer by typing.','ok')}
+  else{try{speechSynthesis.cancel()}catch(e){}say('Self training off.','ok')}}
+{const dep=document.getElementById('stDep');rwyEnds().forEach(n=>dep.add(new Option(n,n)));dep.value=rwyEnds().includes('30L')?'30L':dep.options[0].value;ST.dep=dep.value;
+  dep.onchange=()=>{ST.dep=dep.value};
+  document.getElementById('stToggle').onclick=()=>{if(netMode==='viewer')return;setSelf(!ST.on)};
+  document.getElementById('stAuto').onchange=e=>{ST.auto=e.target.checked;ST.nextArr=simT+20};
+  document.getElementById('stSpeak').onchange=e=>{ST.speak=e.target.checked;if(!ST.speak){try{speechSynthesis.cancel()}catch(x){}}};
+  const tc=document.getElementById('tpCmd');tc.addEventListener('keydown',e=>{if(e.key==='Enter'&&tc.value.trim()){const v=tc.value;tc.value='';run(v)}})}
 /* ================= spawn ================= */
 function spawn(o){
   if(netMode==='viewer')return;
@@ -658,7 +730,7 @@ function towerStep(p,dt){
       const qq=rwQueue.get(w.rw);if(qq){const i=qq.indexOf(p.cs);if(i>=0)qq.splice(i,1)}
       rwLast.set(w.rw,{t:simT,cat:wake(p.type)});say(p.cs+' airborne, left frequency.','ok');refreshList()}}}
 function step(dt){
-  simT+=dt;
+  simT+=dt;selfStep();
   for(const p of [...planes.values()]){
     if(p.mode==='twr'||p.mode==='lu'||p.mode==='dep'){towerStep(p,dt);continue}
     // give-way bookkeeping
@@ -807,7 +879,7 @@ cv.addEventListener('pointercancel',e=>{ptrs.delete(e.pointerId);drag=null;pinch
 cv.addEventListener('wheel',e=>{e.preventDefault();const[wx,wy]=toW(e.offsetX,e.offsetY);view.k=clamp(view.k*Math.exp(-e.deltaY*0.0015),0.03,6);view.cx=wx-(e.offsetX-W/2)/view.k;view.cy=wy+(e.offsetY-H/2)/view.k},{passive:false});
 function pick(sx,sy,ctl){let best=null,bd=20;for(const p of visiblePlanes()){const[x,y]=toS(p.x,p.y);const d=Math.hypot(x-sx,y-sy);if(d<bd){bd=d;best=p}}
   if(best&&ctl&&netMode!=='viewer'&&!document.body.classList.contains('atc')){const q=planes.get(best.cs);if(q){q.act=!q.act;say(q.cs+(q.act?' activated: label shown.':' deactivated: label hidden.'),'ok')}}
-  if(best){selected=best.cs;const c=document.getElementById('cmd');if(netMode!=='viewer'&&!document.body.classList.contains('atc')){c.value=best.cs+' ';c.focus()}}else selected=null;refreshList()}
+  if(best){selected=best.cs;const c=document.getElementById('cmd');if(netMode!=='viewer'&&!document.body.classList.contains('atc')){c.value=best.cs+' ';c.focus()}else if(netMode!=='viewer'&&document.body.classList.contains('self')){const t2=document.getElementById('tpCmd');t2.value=best.cs+' ';t2.focus()}}else selected=null;refreshList()}
 function refreshList(){const t=document.getElementById('list');t.innerHTML='';
   for(const p of planes.values()){const tr=document.createElement('tr');if(p.cs===selected)tr.className='sel';
     const st=p.mode==='gate'?'at '+p.stand.ref:p.mode==='push'?'pushing':p.path?(p.blocked?'held by '+p.blocked:p.gw?'giving way':'taxiing'):(p.gw?'giving way':'stopped');
