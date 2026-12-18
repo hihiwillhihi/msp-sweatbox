@@ -737,26 +737,31 @@ function loadNeural(){
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 async function speakNeural(it,ep){
   const ctx=radioEnsureCtx(),v=planeVoice(it.cs);
-  const a=await RADIO.tts.generate(it.txt,{voice:v.id,speed:v.speed});if(ep!==RADIO.epoch)return;
+  const a=await (it.gen||RADIO.tts.generate(it.txt,{voice:v.id,speed:v.speed}));if(ep!==RADIO.epoch)return;
   const buf=ctx.createBuffer(1,a.audio.length,a.sampling_rate);buf.copyToChannel(a.audio,0);
   let end;if(RADIO.fx)end=radioPlay(ctx,ctx.destination,buf,v,ctx.currentTime+0.05,RADIO.nodes);
   else{const s=ctx.createBufferSource();s.buffer=buf;s.connect(ctx.destination);s.start();RADIO.nodes.push(s);end=ctx.currentTime+buf.duration}
   await sleep(Math.max(0,(end-ctx.currentTime)*1000)+80)}
-function speakBrowser(it,ep){return new Promise(res=>{try{
-  const v=planeVoice(it.cs),u=new SpeechSynthesisUtterance(it.txt);
-  const vs=(speechSynthesis.getVoices()||[]).filter(x=>/^en/i.test(x.lang));if(vs.length){try{u.voice=vs[v.bv%vs.length]}catch(e){}}
-  u.pitch=v.pitch;u.rate=v.rate;
-  const blip=(d,g)=>{if(RADIO.fx&&radioEnsureCtx())sqBurst(RADIO.ctx,RADIO.ctx.destination,RADIO.ctx.currentTime,d,g,RADIO.nodes)};
-  const to=setTimeout(res,2000+it.txt.length*110);
-  u.onstart=()=>blip(0.08,0.2);u.onend=()=>{blip(0.1,0.15);clearTimeout(to);res()};u.onerror=()=>{clearTimeout(to);res()};
-  speechSynthesis.speak(u)}catch(e){res()}})}
+function speakBrowser(it,ep){
+  /* hand straight to the browser's own queue; never wait for onend (it is unreliable and caused long stalls) */
+  try{
+    const v=planeVoice(it.cs),u=new SpeechSynthesisUtterance(it.txt);
+    const vs=(speechSynthesis.getVoices()||[]).filter(x=>/^en/i.test(x.lang));if(vs.length){try{u.voice=vs[v.bv%vs.length]}catch(e){}}
+    u.pitch=v.pitch;u.rate=v.rate;
+    const blip=(d,g)=>{if(RADIO.fx&&radioEnsureCtx())sqBurst(RADIO.ctx,RADIO.ctx.destination,RADIO.ctx.currentTime,d,g,RADIO.nodes)};
+    RADIO.bn=(RADIO.bn||0)+1;let done=false;const fin=()=>{if(!done){done=true;RADIO.bn=Math.max(0,(RADIO.bn||1)-1)}};
+    u.onstart=()=>blip(0.08,0.2);u.onend=()=>{blip(0.1,0.15);fin()};u.onerror=fin;
+    setTimeout(fin,4000+it.txt.length*150);
+    if(RADIO.bn>4){try{speechSynthesis.cancel()}catch(e){}RADIO.bn=1}
+    speechSynthesis.speak(u)}catch(e){}
+  return Promise.resolve()}
 async function pump(){
   if(RADIO.busy)return;RADIO.busy=true;const ep=RADIO.epoch;
   try{while(RADIO.q.length&&ep===RADIO.epoch){const it=RADIO.q.shift();
     if(RADIO.neural&&RADIO.tts&&radioEnsureCtx()){try{await speakNeural(it,ep)}catch(e){await speakBrowser(it,ep)}}
     else await speakBrowser(it,ep)}}
   finally{RADIO.busy=false;if(RADIO.q.length&&ep!==RADIO.epoch)pump()}}
-function radioSay(txt,cs){RADIO.q.push({txt,cs:cs||''});if(RADIO.q.length>4)RADIO.q.shift();pump()}
+function radioSay(txt,cs){const it={txt,cs:cs||''};if(RADIO.neural&&RADIO.tts){const v=planeVoice(it.cs);it.gen=RADIO.tts.generate(txt,{voice:v.id,speed:v.speed});it.gen.catch(()=>{})}RADIO.q.push(it);if(RADIO.q.length>4)RADIO.q.shift();pump()}
 function radioCancel(){RADIO.epoch++;RADIO.q.length=0;for(const n of RADIO.nodes){try{n.stop()}catch(e){}}RADIO.nodes.length=0;try{speechSynthesis.cancel()}catch(e){}RADIO.busy=false}
 function speakReq(txt,cs){if(!ST.speak)return;radioSay(txt,cs)}
 function issueReq(p,k,again){
