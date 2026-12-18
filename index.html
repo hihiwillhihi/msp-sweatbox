@@ -132,9 +132,10 @@ body.self #joinCard{display:none!important}
       <div class="grid">
         <button id="stToggle" class="wide" aria-pressed="false">Self training: off</button>
         <label>Runway config<select id="stDep"></select></label>
-        <label>Options<span style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--ink)"><span><input type="checkbox" id="stDeps" style="width:auto" checked> Auto departures (~20 s)</span><span><input type="checkbox" id="stAuto" style="width:auto" checked> Random arrivals</span><span><input type="checkbox" id="stSpeak" style="width:auto" checked> Speak requests</span></span></label>
+        <label class="wide">Options<span style="display:grid;grid-template-columns:1fr 1fr;gap:6px 10px;font-size:12px;color:var(--ink);margin-top:4px"><span><input type="checkbox" id="stDeps" style="width:auto" checked> Auto departures (~20 s)</span><span><input type="checkbox" id="stAuto" style="width:auto" checked> Random arrivals</span><span><input type="checkbox" id="stSpeak" style="width:auto" checked> Speak requests</span><span><input type="checkbox" id="stFx" style="width:auto" checked> Radio effect</span><span><input type="checkbox" id="stNeural" style="width:auto"> Realistic voices (90 MB, once)</span></span></label>
       </div>
       <p class="note">Planes call you with requests (push, taxi, crossing, ready for departure). Switch to Controller and answer by typing. Fill the ramp first.</p>
+      <p class="note" id="stVoiceStat"></p>
     </section>
     <section>
       <h2>Spawn aircraft</h2>
@@ -491,11 +492,11 @@ function announceGate(p,why){
     t='clear of runway '+rw+', request taxi to '+(g?'gate '+g:'the gate');sp='clear of runway '+spkRwy(rw)+', request taxi to '+(g?'gate '+spkStr(g):'the gate')}
   else{t=g?'requesting gate '+g:'no gate requested';sp=g?'requesting gate '+spkStr(g):'no gate requested'}
   say(callTxt(p.cs)+' ('+p.type+'): '+t+'.','req');
-  speakReq('Minneapolis ground, '+spkCS(p.cs)+', '+sp+'.');
+  speakReq('Minneapolis ground, '+spkCS(p.cs)+', '+sp+'.',p.cs);
   if(why==='vacate'){p.rk='vacated';p.asked=true;p.askT=simT;ST.lastReq=simT}}
 function doReadback(tk){
   if(!ST.on)return;const rb=readbackFor(tk);if(!rb)return;
-  setTimeout(()=>{if(!ST.on||!planes.has(tk[0]))return;say(callTxt(tk[0])+': "'+rb.t+'."','rb');speakReq(rb.s+'.')},1200+Math.random()*1200)}
+  setTimeout(()=>{if(!ST.on||!planes.has(tk[0]))return;say(callTxt(tk[0])+': "'+rb.t+'."','rb');speakReq(rb.s+'.',tk[0])},1200+Math.random()*1200)}
 function readbackChain(parts,cs){
   // parts: array of command strings after the callsign-led first command
   for(const x of parts){const tk=(cs+' '+x).toUpperCase().trim().split(/\s+/);doReadback(tk)}}
@@ -678,11 +679,90 @@ function reqText(p,k){
     case 'ready':return{t:'holding short of runway '+rw+', ready for departure',s:'holding short of runway '+spkRwy(rw)+', ready for departure'};
     case 'cross':return{t:'holding short of runway '+rw+', request crossing',s:'holding short of runway '+spkRwy(rw)+', request crossing'};
     default:return{t:'at the end of '+(tn||'the taxiway')+', request further taxi',s:'at the end of '+(tn?spkStr(tn):'the taxiway')+', request further taxi'}}}
-function speakReq(txt){if(!ST.speak)return;try{const u=new SpeechSynthesisUtterance(txt);u.rate=1.08;speechSynthesis.speak(u)}catch(e){}}
+
+/* ================= radio voices ================= */
+const RADIO={fx:true,neural:false,tts:null,loading:null,failed:false,ctx:null,q:[],busy:false,vmap:new Map(),vuse:new Map(),nodes:[],epoch:0};
+const KV_M=['am_adam','am_michael','am_eric','am_liam','am_onyx','am_echo','am_fenrir','am_puck'];
+const KV_F=['af_nicole','af_sarah','af_bella','af_sky','af_nova','af_river','af_kore','af_jessica'];
+const hash32=s=>{let h=2166136261;for(const c of s){h^=c.charCodeAt(0);h=Math.imul(h,16777619)}return h>>>0};
+function planeVoice(cs){
+  let v=RADIO.vmap.get(cs);if(v)return v;
+  const h=hash32(cs),male=(h%10)<7,pool=male?KV_M:KV_F;
+  let best=pool[h%pool.length],bu=1e9;
+  for(let i=0;i<pool.length;i++){const id=pool[(i+h)%pool.length],u=RADIO.vuse.get(id)||0;if(u<bu){bu=u;best=id}}
+  RADIO.vuse.set(best,(RADIO.vuse.get(best)||0)+1);
+  const r=k=>((h>>>k)%100)/100;
+  v={id:best,male,speed:0.98+r(8)*0.27,pitch:male?0.72+r(12)*0.3:1.05+r(12)*0.3,rate:1.08+r(16)*0.24,lp:2600+r(4)*700,hp:280+r(20)*80,noise:0.014+r(24)*0.03,bv:h>>>6};
+  RADIO.vmap.set(cs,v);return v}
+function noiseBuf(ctx,sec){const n=Math.floor(ctx.sampleRate*sec),b=ctx.createBuffer(1,n,ctx.sampleRate),d=b.getChannelData(0);for(let i=0;i<n;i++)d[i]=Math.random()*2-1;return b}
+function sqBurst(ctx,dest,t,dur,gain,nodes){
+  const src=ctx.createBufferSource();src.buffer=noiseBuf(ctx,dur+0.02);
+  const bp=ctx.createBiquadFilter();bp.type='bandpass';bp.frequency.value=1700;bp.Q.value=0.5;
+  const g=ctx.createGain();g.gain.setValueAtTime(gain,t);g.gain.exponentialRampToValueAtTime(0.0008,t+dur);
+  src.connect(bp);bp.connect(g);g.connect(dest);src.start(t);if(nodes)nodes.push(src)}
+/* a transmission: squelch open, band-limited compressed voice over a hiss bed, squelch tail. Returns the end time. */
+function radioPlay(ctx,dest,buf,v,t0,nodes){
+  const key=0.14,te=t0+key+buf.duration;
+  const src=ctx.createBufferSource();src.buffer=buf;
+  const hp=ctx.createBiquadFilter();hp.type='highpass';hp.frequency.value=v.hp;hp.Q.value=0.8;
+  const lp=ctx.createBiquadFilter();lp.type='lowpass';lp.frequency.value=v.lp;lp.Q.value=0.9;
+  const pk=ctx.createBiquadFilter();pk.type='peaking';pk.frequency.value=1500;pk.gain.value=5;pk.Q.value=0.9;
+  const ws=ctx.createWaveShaper();const cv=new Float32Array(1024);for(let i=0;i<1024;i++){const x=i/512-1;cv[i]=Math.tanh(x*1.9)/Math.tanh(1.9)}ws.curve=cv;
+  const comp=ctx.createDynamicsCompressor();comp.threshold.value=-34;comp.knee.value=6;comp.ratio.value=14;comp.attack.value=0.003;comp.release.value=0.09;
+  const out=ctx.createGain();out.gain.value=0.75;
+  const lp2=ctx.createBiquadFilter();lp2.type='lowpass';lp2.frequency.value=v.lp+250;lp2.Q.value=0.7;
+  const hp2=ctx.createBiquadFilter();hp2.type='highpass';hp2.frequency.value=v.hp;hp2.Q.value=0.7;
+  src.connect(hp);hp.connect(lp);lp.connect(pk);pk.connect(ws);ws.connect(comp);comp.connect(lp2);lp2.connect(hp2);hp2.connect(out);out.connect(dest);
+  src.start(t0+key);
+  const nz=ctx.createBufferSource();nz.buffer=noiseBuf(ctx,buf.duration+0.4);
+  const nb=ctx.createBiquadFilter();nb.type='bandpass';nb.frequency.value=1600;nb.Q.value=0.6;
+  const ng=ctx.createGain();ng.gain.value=v.noise;nz.connect(nb);nb.connect(ng);ng.connect(dest);nz.start(t0+0.05);nz.stop(te+0.05);
+  sqBurst(ctx,dest,t0,0.07,0.22,nodes);sqBurst(ctx,dest,te+0.02,0.1,0.16,nodes);
+  if(nodes)nodes.push(src,nz);
+  return te+0.14}
+function radioEnsureCtx(){if(!RADIO.ctx){try{RADIO.ctx=new (window.AudioContext||window.webkitAudioContext)()}catch(e){}}
+  if(RADIO.ctx&&RADIO.ctx.state==='suspended')RADIO.ctx.resume().catch(()=>{});return RADIO.ctx}
+function setVoiceStat(t){const e=document.getElementById('stVoiceStat');if(e)e.textContent=t}
+function loadNeural(){
+  if(RADIO.tts||RADIO.failed)return Promise.resolve(!!RADIO.tts);if(RADIO.loading)return RADIO.loading;
+  setVoiceStat('Loading realistic voices (about 90 MB, once)...');
+  RADIO.loading=(async()=>{try{
+    const mod=await import('https://cdn.jsdelivr.net/npm/kokoro-js@1.2.1/dist/kokoro.web.js');
+    const prog={};
+    RADIO.tts=await mod.KokoroTTS.from_pretrained('onnx-community/Kokoro-82M-v1.0-ONNX',{dtype:'q8',device:'wasm',
+      progress_callback:p=>{if(p&&p.status==='progress'&&p.file){prog[p.file]=p;let l=0,t=0;for(const k in prog){l+=prog[k].loaded||0;t+=prog[k].total||0}if(t)setVoiceStat('Loading realistic voices '+Math.round(l/t*100)+'%')}}});
+    setVoiceStat('Realistic voices ready.');return true}
+  catch(e){RADIO.failed=true;RADIO.tts=null;setVoiceStat('Realistic voices could not load here, so browser voices are used.');return false}})();
+  return RADIO.loading}
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+async function speakNeural(it,ep){
+  const ctx=radioEnsureCtx(),v=planeVoice(it.cs);
+  const a=await RADIO.tts.generate(it.txt,{voice:v.id,speed:v.speed});if(ep!==RADIO.epoch)return;
+  const buf=ctx.createBuffer(1,a.audio.length,a.sampling_rate);buf.copyToChannel(a.audio,0);
+  let end;if(RADIO.fx)end=radioPlay(ctx,ctx.destination,buf,v,ctx.currentTime+0.05,RADIO.nodes);
+  else{const s=ctx.createBufferSource();s.buffer=buf;s.connect(ctx.destination);s.start();RADIO.nodes.push(s);end=ctx.currentTime+buf.duration}
+  await sleep(Math.max(0,(end-ctx.currentTime)*1000)+80)}
+function speakBrowser(it,ep){return new Promise(res=>{try{
+  const v=planeVoice(it.cs),u=new SpeechSynthesisUtterance(it.txt);
+  const vs=(speechSynthesis.getVoices()||[]).filter(x=>/^en/i.test(x.lang));if(vs.length){try{u.voice=vs[v.bv%vs.length]}catch(e){}}
+  u.pitch=v.pitch;u.rate=v.rate;
+  const blip=(d,g)=>{if(RADIO.fx&&radioEnsureCtx())sqBurst(RADIO.ctx,RADIO.ctx.destination,RADIO.ctx.currentTime,d,g,RADIO.nodes)};
+  const to=setTimeout(res,2000+it.txt.length*110);
+  u.onstart=()=>blip(0.08,0.2);u.onend=()=>{blip(0.1,0.15);clearTimeout(to);res()};u.onerror=()=>{clearTimeout(to);res()};
+  speechSynthesis.speak(u)}catch(e){res()}})}
+async function pump(){
+  if(RADIO.busy)return;RADIO.busy=true;const ep=RADIO.epoch;
+  try{while(RADIO.q.length&&ep===RADIO.epoch){const it=RADIO.q.shift();
+    if(RADIO.neural&&RADIO.tts&&radioEnsureCtx()){try{await speakNeural(it,ep)}catch(e){await speakBrowser(it,ep)}}
+    else await speakBrowser(it,ep)}}
+  finally{RADIO.busy=false;if(RADIO.q.length&&ep!==RADIO.epoch)pump()}}
+function radioSay(txt,cs){RADIO.q.push({txt,cs:cs||''});if(RADIO.q.length>4)RADIO.q.shift();pump()}
+function radioCancel(){RADIO.epoch++;RADIO.q.length=0;for(const n of RADIO.nodes){try{n.stop()}catch(e){}}RADIO.nodes.length=0;try{speechSynthesis.cancel()}catch(e){}RADIO.busy=false}
+function speakReq(txt,cs){if(!ST.speak)return;radioSay(txt,cs)}
 function issueReq(p,k,again){
   const q=reqText(p,k);p.act=true;p.asked=true;p.askT=simT;ST.lastReq=simT;
   say(callTxt(p.cs)+' ('+p.type+'): '+(again?'still ':'')+q.t+'.','req');
-  speakReq('Minneapolis ground, '+spkCS(p.cs)+', '+(again?'still ':'')+q.s+'.')}
+  speakReq('Minneapolis ground, '+spkCS(p.cs)+', '+(again?'still ':'')+q.s+'.',p.cs)}
 function spawnDeparture(){
   const rnd=a=>a[Math.floor(Math.random()*a.length)];
   const taken=new Set([...planes.values()].map(p=>p.stand&&p.stand.ref).filter(Boolean));
@@ -711,14 +791,17 @@ function selfStep(){
     if(simT>=p.rAt&&simT>=ST.lastReq+25&&waiting<2){issueReq(p,p.rk,false);waiting++}}}
 function setSelf(on){ST.on=on;document.body.classList.toggle('self',on);
   const b=document.getElementById('stToggle');b.setAttribute('aria-pressed',on);b.textContent='Self training: '+(on?'on':'off');
-  if(on){ST.nextDep=simT+2;ST.nextArr=simT+10+Math.random()*60;say('Self training on, config '+ST.cfg+' (active: '+ST.act.join(', ')+'). Planes will call you. Switch to Controller to answer by typing.','ok')}
-  else{try{speechSynthesis.cancel()}catch(e){}say('Self training off.','ok')}}
+  if(on){radioEnsureCtx();if(RADIO.neural)loadNeural();ST.nextDep=simT+2;ST.nextArr=simT+10+Math.random()*60;say('Self training on, config '+ST.cfg+' (active: '+ST.act.join(', ')+'). Planes will call you. Switch to Controller to answer by typing.','ok')}
+  else{radioCancel();say('Self training off.','ok')}}
 {const dep=document.getElementById('stDep');Object.keys(CFG).forEach(k=>dep.add(new Option(k,k)));dep.value=ST.cfg;
   dep.onchange=()=>{ST.cfg=dep.value;ST.act=CFG[ST.cfg];if(ST.on)say('Runway config '+ST.cfg+': active runways '+ST.act.join(', ')+'.','ok')};
   document.getElementById('stToggle').onclick=()=>{if(netMode==='viewer')return;setSelf(!ST.on)};
+  document.getElementById('stFx').onchange=e=>{RADIO.fx=e.target.checked};
+  const nb=document.getElementById('stNeural');try{if(localStorage.getItem('sbNeural')==='1'){nb.checked=true;RADIO.neural=true}}catch(e){}
+  nb.onchange=e=>{RADIO.neural=e.target.checked;try{localStorage.setItem('sbNeural',RADIO.neural?'1':'0')}catch(x){}if(RADIO.neural){radioEnsureCtx();loadNeural()}else setVoiceStat('')};
   document.getElementById('stDeps').onchange=e=>{ST.deps=e.target.checked;ST.nextDep=simT+2};
   document.getElementById('stAuto').onchange=e=>{ST.auto=e.target.checked;ST.nextArr=simT+10+Math.random()*60};
-  document.getElementById('stSpeak').onchange=e=>{ST.speak=e.target.checked;if(!ST.speak){try{speechSynthesis.cancel()}catch(x){}}};
+  document.getElementById('stSpeak').onchange=e=>{ST.speak=e.target.checked;if(!ST.speak)radioCancel()};
   const tc=document.getElementById('tpCmd');tc.addEventListener('keydown',e=>{if(e.key==='Enter'&&tc.value.trim()){const v=tc.value;tc.value='';run(v)}})}
 /* ================= spawn ================= */
 function spawn(o){
@@ -1118,7 +1201,7 @@ async function doJoin(inp,msg,btn){const code=$(inp).value.replace(/[^A-Za-z0-9]
 for(const [i,m,b] of [['joinCode','joinMsg','joinBtn'],['joinCode2','joinMsg2','joinBtn2']]){$(b).onclick=()=>doJoin(i,m,b);$(i).addEventListener('keydown',e=>{if(e.key==='Enter')doJoin(i,m,b)})}
 setInterval(()=>{if(netMode!=='solo')syncNet()},1000);
 syncNet();
-window.__sb={spawnArrival,fillRamp,planes,spawn,run,step,E,D,view,say,remote,get simT(){return simT},get netMode(){return netMode}};
+window.__sb={radio:RADIO,radioPlay,planeVoice,radioSay,spawnArrival,fillRamp,planes,spawn,run,step,E,D,view,say,remote,get simT(){return simT},get netMode(){return netMode}};
 </script>
 </body>
 </html>
