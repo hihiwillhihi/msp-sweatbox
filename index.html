@@ -54,7 +54,7 @@ aside h2{font-size:12px;margin:0 0 6px;color:var(--dim);font-weight:600;letter-s
 #tp{display:none;position:absolute;left:10px;bottom:44px;width:min(480px,calc(100% - 20px));background:rgba(21,28,35,.94);border:1px solid var(--line);border-radius:8px;padding:8px;z-index:5}
 body.self.atc:not(.viewer) #tp{display:block}
 body.self #joinCard{display:none!important}
-#tpLog{font:12px/1.45 ui-monospace,Menlo,Consolas,monospace;height:120px;overflow:auto;margin-bottom:6px}
+#tpLog{font:12px/1.45 ui-monospace,Menlo,Consolas,monospace;max-height:120px;min-height:20px;overflow:auto;margin-bottom:6px}
 #tp input{width:100%}
 #list{width:100%;border-collapse:collapse;font:12px ui-monospace,Menlo,Consolas,monospace}
 #list td{padding:3px 4px;border-bottom:1px solid var(--line);cursor:pointer}
@@ -82,7 +82,7 @@ body.self #joinCard{display:none!important}
 </head>
 <body>
 <header>
-  <h1>MSP ground sweatbox <span id="ver" style="font-size:11px;font-weight:600;color:var(--mute,#8a94a3);border:1px solid #3a4452;border-radius:6px;padding:1px 6px;margin-left:6px;vertical-align:middle">v1.1</span></h1>
+  <h1>MSP ground sweatbox <span id="ver" style="font-size:11px;font-weight:600;color:var(--mute,#8a94a3);border:1px solid #3a4452;border-radius:6px;padding:1px 6px;margin-left:6px;vertical-align:middle">v1.1.1</span></h1>
   <span class="seg" role="group" aria-label="View">
     <button id="vIns" aria-pressed="true">Instructor</button>
     <button id="vAtc" aria-pressed="false">Controller</button>
@@ -350,7 +350,15 @@ const logEl=document.getElementById('log'),tpLog=document.getElementById('tpLog'
 let quietSay=false;
 let errCount=0;
 function say(t,k='msg'){if(k==='err')errCount++;if(quietSay&&k!=='ok')return;const d=document.createElement('div');d.className=k;const m=Math.floor(simT/60),s=Math.floor(simT%60);d.textContent=String(m).padStart(2,'0')+':'+String(s).padStart(2,'0')+'  '+t;logEl.appendChild(d);while(logEl.children.length>60)logEl.removeChild(logEl.firstChild);logEl.scrollTop=logEl.scrollHeight;
-  const d2=d.cloneNode(true);tpLog.appendChild(d2);while(tpLog.children.length>50)tpLog.removeChild(tpLog.firstChild);tpLog.scrollTop=tpLog.scrollHeight}
+  if(k==='err'){tpErr=t;tpErrT=simT}tpRender()}
+let tpErr='',tpErrT=-99;
+function tpRender(){if(!ST.on)return;const rows=[];
+  for(const p of planes.values()){if(p.asked&&p.rk){let q;try{q=reqText(p,p.rk)}catch(e){continue}rows.push([p.askT||0,p.cs,callTxt(p.cs)+' ('+p.type+'): '+q.t])}}
+  rows.sort((a,b)=>a[0]-b[0]);const key=JSON.stringify(rows)+(simT-tpErrT<10?tpErr:'');if(tpRender.k===key)return;tpRender.k=key;
+  tpLog.textContent='';
+  for(const r of rows){const d=document.createElement('div');d.className='req';d.textContent=r[2];d.style.cursor='pointer';d.onclick=()=>{const c=document.getElementById('tpCmd');c.value=r[1]+' ';c.focus()};tpLog.appendChild(d)}
+  if(!rows.length){const d=document.createElement('div');d.className='msg';d.style.opacity='.6';d.textContent='No calls waiting.';tpLog.appendChild(d)}
+  if(simT-tpErrT<10){const d=document.createElement('div');d.className='err';d.textContent=tpErr;tpLog.appendChild(d)}}
 function startPath(p,path,reason,extra={}){p.path=path;p.ps=0;p.stopReason=reason;p.cleared=extra.cleared||new Set();p.mode=extra.mode||'taxi';p.gw=p.gw;p.parkTo=null}
 /* default hold point for "HS <runway>": full length, unless the instructor names the intersection taxiway */
 const ENTRY={'30L':{A:'A1',B:'A1',W:'W1'},'30R':{P:'P1'},'12L':{P:'P10',Q:'P10',R:'R10'},'12R':{A:'A10',B:'A10',Y:'W10',W:'W10'},'17':{L:'L10',K:'K10',W:'K10'},'4':{'*':'K'},'22':{'*':'C10'}};
@@ -784,7 +792,7 @@ function radioSay(txt,cs){const it={txt,cs:cs||''};if(RADIO.neural&&RADIO.tts){c
 function radioCancel(){RADIO.epoch++;RADIO.q.length=0;for(const n of RADIO.nodes){try{n.stop()}catch(e){}}RADIO.nodes.length=0;try{speechSynthesis.cancel()}catch(e){}RADIO.busy=false}
 function speakReq(txt,cs){if(!ST.speak)return;radioSay(txt,cs)}
 function issueReq(p,k,again){
-  const q=reqText(p,k);p.act=true;p.asked=true;p.askT=simT;ST.lastReq=simT;
+  const q=reqText(p,k);p.act=true;p.asked=true;p.askT=simT;ST.lastReq=simT;setTimeout(tpRender,0);
   say(callTxt(p.cs)+' ('+p.type+'): '+(again?'still ':'')+q.t+'.','req');
   speakReq('Minneapolis ground, '+spkCS(p.cs)+', '+(again?'still ':'')+q.s+'.',p.cs)}
 function spawnDeparture(){
@@ -803,7 +811,7 @@ function spawnDeparture(){
     if(p){p.rk=reqKey(p);p.asked=false;p.rAt=simT+50+Math.random()*25;return p}}
   return null}
 function selfStep(){
-  if(!ST.on||netMode==='viewer')return;
+  if(!ST.on||netMode==='viewer')return;tpRender();
   if(ST.deps&&simT>=ST.nextDep){ST.nextDep=simT+17+Math.random()*7;quietSay=true;try{spawnDeparture()}finally{quietSay=false}}
   if(ST.auto&&simT>=ST.nextArr){ST.nextArr=simT+90+Math.random()*210;if(planes.size<46){quietSay=true;let np=null;try{np=spawnArrival({rwy:ST.act[Math.floor(Math.random()*ST.act.length)],gate:''})}finally{quietSay=false}if(np)np.act=true}}
   let waiting=0;const list=[...planes.values()];
