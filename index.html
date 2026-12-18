@@ -82,7 +82,7 @@ body.self #joinCard{display:none!important}
 </head>
 <body>
 <header>
-  <h1>MSP ground sweatbox <span id="ver" style="font-size:11px;font-weight:600;color:var(--mute,#8a94a3);border:1px solid #3a4452;border-radius:6px;padding:1px 6px;margin-left:6px;vertical-align:middle">v1.0</span></h1>
+  <h1>MSP ground sweatbox <span id="ver" style="font-size:11px;font-weight:600;color:var(--mute,#8a94a3);border:1px solid #3a4452;border-radius:6px;padding:1px 6px;margin-left:6px;vertical-align:middle">v1.1</span></h1>
   <span class="seg" role="group" aria-label="View">
     <button id="vIns" aria-pressed="true">Instructor</button>
     <button id="vAtc" aria-pressed="false">Controller</button>
@@ -753,7 +753,10 @@ function loadNeural(){
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 async function speakNeural(it,ep){
   const ctx=radioEnsureCtx(),v=planeVoice(it.cs);
-  const a=await (it.gen||RADIO.tts.generate(it.txt,{voice:v.id,speed:v.speed}));if(ep!==RADIO.epoch)return;
+  const gp=it.gen||RADIO.tts.generate(it.txt,{voice:v.id,speed:v.speed});
+  let a;try{a=await Promise.race([gp,new Promise((_,rj)=>setTimeout(()=>rj(new Error('slow')),RADIO.genTimeout||20000))])}
+  catch(e){RADIO.slow=(RADIO.slow||0)+1;if(RADIO.slow>=2){RADIO.neural=false;RADIO.failed=true;const c=document.getElementById('stNeural');if(c)c.checked=false;setVoiceStat('Realistic voices were too slow or failed, so browser voices are used.')}throw e}
+  RADIO.slow=0;if(ep!==RADIO.epoch)return;
   const buf=ctx.createBuffer(1,a.audio.length,a.sampling_rate);buf.copyToChannel(a.audio,0);
   let end;if(RADIO.fx)end=radioPlay(ctx,ctx.destination,buf,v,ctx.currentTime+0.05,RADIO.nodes);
   else{const s=ctx.createBufferSource();s.buffer=buf;s.connect(ctx.destination);s.start();RADIO.nodes.push(s);end=ctx.currentTime+buf.duration}
