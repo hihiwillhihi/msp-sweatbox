@@ -82,7 +82,7 @@ body.self #joinCard{display:none!important}
 </head>
 <body>
 <header>
-  <h1>MSP ground sweatbox</h1>
+  <h1>MSP ground sweatbox <span id="ver" style="font-size:11px;font-weight:600;color:var(--mute,#8a94a3);border:1px solid #3a4452;border-radius:6px;padding:1px 6px;margin-left:6px;vertical-align:middle">v1.0</span></h1>
   <span class="seg" role="group" aria-label="View">
     <button id="vIns" aria-pressed="true">Instructor</button>
     <button id="vAtc" aria-pressed="false">Controller</button>
@@ -723,16 +723,32 @@ function radioPlay(ctx,dest,buf,v,t0,nodes){
 function radioEnsureCtx(){if(!RADIO.ctx){try{RADIO.ctx=new (window.AudioContext||window.webkitAudioContext)()}catch(e){}}
   if(RADIO.ctx&&RADIO.ctx.state==='suspended')RADIO.ctx.resume().catch(()=>{});return RADIO.ctx}
 function setVoiceStat(t){const e=document.getElementById('stVoiceStat');if(e)e.textContent=t}
+function neuralWorker(onProg){
+  const src="import {KokoroTTS} from 'https://cdn.jsdelivr.net/npm/kokoro-js@1.2.1/dist/kokoro.web.js';let tts=null;"+
+  "self.onmessage=async e=>{const m=e.data;try{if(m.t==='init'){tts=await KokoroTTS.from_pretrained('onnx-community/Kokoro-82M-v1.0-ONNX',{dtype:'q8',device:'wasm',progress_callback:p=>self.postMessage({t:'prog',p:p&&{status:p.status,file:p.file,loaded:p.loaded,total:p.total}})});self.postMessage({t:'ready'})}"+
+  "else if(m.t==='gen'){const a=await tts.generate(m.text,{voice:m.voice,speed:m.speed});const f=new Float32Array(a.audio);self.postMessage({t:'audio',id:m.id,audio:f,sr:a.sampling_rate},[f.buffer])}}catch(err){self.postMessage({t:'err',id:m.id,msg:String(err&&err.message||err)})}};";
+  const w=new Worker(URL.createObjectURL(new Blob([src],{type:'text/javascript'})),{type:'module'});
+  let nid=1;const pend=new Map();let rdy,rej;const ready=new Promise((a,b)=>{rdy=a;rej=b});
+  w.onmessage=e=>{const m=e.data;
+    if(m.t==='prog')onProg(m.p);else if(m.t==='ready')rdy();
+    else if(m.t==='audio'){const f=pend.get(m.id);if(f){pend.delete(m.id);f.res({audio:m.audio,sampling_rate:m.sr})}}
+    else if(m.t==='err'){if(m.id&&pend.has(m.id)){const f=pend.get(m.id);pend.delete(m.id);f.rej(new Error(m.msg))}else rej(new Error(m.msg))}};
+  w.onerror=e=>{rej(new Error('worker'));for(const f of pend.values())f.rej(new Error('worker'));pend.clear()};
+  w.postMessage({t:'init'});
+  return ready.then(()=>({generate:(text,o)=>new Promise((res,rj)=>{const id=nid++;pend.set(id,{res,rej:rj});w.postMessage({t:'gen',id,text,voice:o.voice,speed:o.speed})})}))}
 function loadNeural(){
   if(RADIO.tts||RADIO.failed)return Promise.resolve(!!RADIO.tts);if(RADIO.loading)return RADIO.loading;
   setVoiceStat('Loading realistic voices (about 90 MB, once)...');
-  RADIO.loading=(async()=>{try{
-    const mod=await import('https://cdn.jsdelivr.net/npm/kokoro-js@1.2.1/dist/kokoro.web.js');
-    const prog={};
-    RADIO.tts=await mod.KokoroTTS.from_pretrained('onnx-community/Kokoro-82M-v1.0-ONNX',{dtype:'q8',device:'wasm',
-      progress_callback:p=>{if(p&&p.status==='progress'&&p.file){prog[p.file]=p;let l=0,t=0;for(const k in prog){l+=prog[k].loaded||0;t+=prog[k].total||0}if(t)setVoiceStat('Loading realistic voices '+Math.round(l/t*100)+'%')}}});
-    setVoiceStat('Realistic voices ready.');return true}
-  catch(e){RADIO.failed=true;RADIO.tts=null;setVoiceStat('Realistic voices could not load here, so browser voices are used.');return false}})();
+  const prog={};
+  const onProg=p=>{if(p&&p.status==='progress'&&p.file){prog[p.file]=p;let l=0,t=0;for(const k in prog){l+=prog[k].loaded||0;t+=prog[k].total||0}if(t)setVoiceStat('Loading realistic voices '+Math.round(l/t*100)+'%')}};
+  RADIO.loading=(async()=>{
+    /* run the model in a background thread so the page never freezes while a plane's voice is made */
+    try{RADIO.tts=await neuralWorker(onProg);setVoiceStat('Realistic voices ready.');return true}catch(e1){}
+    try{
+      const mod=await import('https://cdn.jsdelivr.net/npm/kokoro-js@1.2.1/dist/kokoro.web.js');
+      RADIO.tts=await mod.KokoroTTS.from_pretrained('onnx-community/Kokoro-82M-v1.0-ONNX',{dtype:'q8',device:'wasm',progress_callback:onProg});
+      setVoiceStat('Realistic voices ready (may stutter on this browser).');return true}
+    catch(e){RADIO.failed=true;RADIO.tts=null;setVoiceStat('Realistic voices could not load here, so browser voices are used.');return false}})();
   return RADIO.loading}
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 async function speakNeural(it,ep){
