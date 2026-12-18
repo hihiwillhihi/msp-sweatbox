@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>MSP ground sweatbox</title>
+<meta name="claude:search" content="A true-to-scale ground radar and training sweatbox for Minneapolis-St. Paul airport. One person controls on an ASDE-X style surface display while another spawns aircraft, types taxi commands and handles arrivals. Dark map with runways, taxiways and gates; also called a ground control simulator.">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="description" content="Two-role ground control practice for Minneapolis-St. Paul (KMSP), drawn at true scale from OpenStreetMap data. The instructor spawns aircraft and types pushback and taxi commands; the controller watches a surface-radar style map.">
 <style>
@@ -129,8 +130,8 @@ body.self #joinCard{display:none!important}
       <h2>Self training</h2>
       <div class="grid">
         <button id="stToggle" class="wide" aria-pressed="false">Self training: off</button>
-        <label>Departure runway<select id="stDep"></select></label>
-        <label>Options<span style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--ink)"><span><input type="checkbox" id="stAuto" style="width:auto" checked> Random arrivals</span><span><input type="checkbox" id="stSpeak" style="width:auto" checked> Speak requests</span></span></label>
+        <label>Runway config<select id="stDep"></select></label>
+        <label>Options<span style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--ink)"><span><input type="checkbox" id="stDeps" style="width:auto" checked> Auto departures (~20 s)</span><span><input type="checkbox" id="stAuto" style="width:auto" checked> Random arrivals</span><span><input type="checkbox" id="stSpeak" style="width:auto" checked> Speak requests</span></span></label>
       </div>
       <p class="note">Planes call you with requests (push, taxi, crossing, ready for departure). Switch to Controller and answer by typing. Fill the ramp first.</p>
     </section>
@@ -600,7 +601,8 @@ function cmdExit(p,args){
   p.path=pl.path;p.ps=0;p.sTurn=pl.sTurn;p.exitName=pl.exitName;say(p.cs+' will exit '+pl.exitName+'.','ok')}
 
 /* ================= self training ================= */
-const ST={on:false,speak:true,auto:true,dep:'30L',lastReq:-99,nextArr:0};
+const CFG={'30s/17':['30L','30R','17'],'12s/17':['12L','12R','17'],'30s':['30L','30R'],'12s':['12L','12R']};
+const ST={on:false,speak:true,auto:true,deps:true,nextDep:0,cfg:'30s/17',act:['30L','30R','17'],dep:'30L',lastReq:-99,nextArr:0};
 const SPK_AIR={DAL:'Delta',SWA:'Southwest',SCX:'Sun Country',UAL:'United',AAL:'American',FFT:'Frontier',JBU:'JetBlue',ASA:'Alaska',EDV:'Endeavor',SKW:'Sky West',ENY:'Envoy',QXE:'Horizon',ACA:'Air Canada',EIN:'Shamrock'};
 const NATO={A:'Alpha',B:'Bravo',C:'Charlie',D:'Delta',E:'Echo',F:'Foxtrot',G:'Golf',H:'Hotel',I:'India',J:'Juliet',K:'Kilo',L:'Lima',M:'Mike',N:'November',O:'Oscar',P:'Papa',Q:'Quebec',R:'Romeo',S:'Sierra',T:'Tango',U:'Uniform',V:'Victor',W:'Whiskey',X:'X-ray',Y:'Yankee',Z:'Zulu'};
 const DIG=['zero','one','two','three','four','five','six','seven','eight','niner'];
@@ -614,16 +616,17 @@ function reqKey(p){
   if(r==='push')return 'taxi';
   if(r.startsWith('vacate'))return 'vacated';
   if(r.startsWith('cross'))return 'crossclear';
-  if(r.startsWith('hold '))return r.slice(5).split('/').some(x=>rwyName(x)===ST.dep)?'ready':'cross';
+  if(r.startsWith('hold ')){if(!ST.act.includes(p.depRwy))p.depRwy=ST.act[Math.floor(Math.random()*ST.act.length)];return r.slice(5).split('/').some(x=>rwyName(x)===p.depRwy)?'ready':'cross'}
   if(r==='end')return 'further';
   return null}
 function reqText(p,k){
-  const hr=(p.stopReason||'').replace(/^\w+ /,'').split('/');const rw=hr.find(x=>rwyName(x)===ST.dep)||hr[0];
+  if(!ST.act.includes(p.depRwy))p.depRwy=ST.act[Math.floor(Math.random()*ST.act.length)];const DR=p.depRwy;
+  const hr=(p.stopReason||'').replace(/^\w+ /,'').split('/');const rw=hr.find(x=>rwyName(x)===DR)||hr[0];
   const tn=p.de!=null&&E[p.de>>1].name;
   switch(k){
     case 'push':return{t:'at gate '+p.stand.ref+', request push and start',s:'at gate '+spkStr(p.stand.ref)+', request push and start'};
-    case 'gataxi':return{t:'at '+p.stand.ref+', ready to taxi, runway '+ST.dep,s:'at general aviation, ready to taxi, runway '+spkRwy(ST.dep)};
-    case 'taxi':return{t:'ready to taxi, runway '+ST.dep,s:'ready to taxi, runway '+spkRwy(ST.dep)};
+    case 'gataxi':return{t:'at '+p.stand.ref+', ready to taxi, runway '+DR,s:'at general aviation, ready to taxi, runway '+spkRwy(DR)};
+    case 'taxi':return{t:'ready to taxi, runway '+DR,s:'ready to taxi, runway '+spkRwy(DR)};
     case 'vacated':return{t:'clear of runway '+rw+', request taxi to '+(p.pref?'gate '+p.pref:'the gate'),s:'clear of runway '+spkRwy(rw)+', request taxi to '+(p.pref?'gate '+spkStr(p.pref):'the gate')};
     case 'crossclear':return{t:'clear of runway '+rw+', request further taxi',s:'clear of runway '+spkRwy(rw)+', request further taxi'};
     case 'ready':return{t:'holding short of runway '+rw+', ready for departure',s:'holding short of runway '+spkRwy(rw)+', ready for departure'};
@@ -634,23 +637,40 @@ function issueReq(p,k,again){
   const q=reqText(p,k);p.act=true;p.asked=true;p.askT=simT;ST.lastReq=simT;
   say(p.cs+' ('+p.type+'): '+(again?'still ':'')+q.t+'.','req');
   speakReq('Minneapolis ground, '+spkCS(p.cs)+', '+(again?'still ':'')+q.s+'.')}
+function spawnDeparture(){
+  const rnd=a=>a[Math.floor(Math.random()*a.length)];
+  const taken=new Set([...planes.values()].map(p=>p.stand&&p.stand.ref).filter(Boolean));
+  const waitingAtGate=[...planes.values()].filter(p=>p.mode==='gate').length;
+  if(waitingAtGate>=14||planes.size>=40)return null;
+  const ga=Math.random()<0.07;
+  const pool=D.stands.filter(s=>!taken.has(s.ref)&&!s.flag&&(ga?s.ref.startsWith('GA'):!s.ref.startsWith('GA')));
+  for(let i=pool.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[pool[i],pool[j]]=[pool[j],pool[i]]}
+  for(const s of pool.slice(0,20)){
+    const z=ga?{t:['C172'],a:['N']}:rampZone(s.ref);if(!z)continue;
+    const sx=s.pts[0],sy=s.pts[1];if([...planes.values()].some(p=>Math.hypot(p.x-sx,p.y-sy)<32))continue;
+    const cs=ga?'N'+(100+Math.floor(Math.random()*899))+rnd(['A','B','C','D','E']):rampCS(rnd(z.a));
+    const p=spawn({cs,type:rnd(z.t),gate:s.ref,dest:ga?'':rnd(RAMP_DESTS),route:'',sq:ga?'1200':rampSq(),park:true,quiet:true});
+    if(p){p.rk=reqKey(p);p.asked=false;p.rAt=simT+50+Math.random()*25;return p}}
+  return null}
 function selfStep(){
   if(!ST.on||netMode==='viewer')return;
-  if(ST.auto&&simT>=ST.nextArr){ST.nextArr=simT+40+Math.random()*260;if(planes.size<46){quietSay=true;let np=null;try{np=spawnArrival({rwy:document.getElementById('arRw').value,gate:''})}finally{quietSay=false}if(np)np.act=true}}
+  if(ST.deps&&simT>=ST.nextDep){ST.nextDep=simT+17+Math.random()*7;quietSay=true;try{spawnDeparture()}finally{quietSay=false}}
+  if(ST.auto&&simT>=ST.nextArr){ST.nextArr=simT+90+Math.random()*210;if(planes.size<46){quietSay=true;let np=null;try{np=spawnArrival({rwy:ST.act[Math.floor(Math.random()*ST.act.length)],gate:''})}finally{quietSay=false}if(np)np.act=true}}
   let waiting=0;const list=[...planes.values()];
   for(const p of list){const k=reqKey(p);if(!k){p.rk=null;p.asked=false;continue}
-    if(p.rk!==k){p.rk=k;p.asked=false;p.rAt=simT+(k==='push'||k==='gataxi'?8+Math.random()*170:4+Math.random()*9)}
+    if(p.rk!==k){p.rk=k;p.asked=false;p.rAt=simT+(k==='push'||k==='gataxi'?40+Math.random()*200:k==='taxi'?10+Math.random()*8:9+Math.random()*12)}
     if(p.asked)waiting++}
   for(const p of list){if(!p.rk)continue;
-    if(p.asked){if(simT-p.askT>120&&simT>=ST.lastReq+8){issueReq(p,p.rk,true)}continue}
-    if(simT>=p.rAt&&simT>=ST.lastReq+7&&waiting<3){issueReq(p,p.rk,false);waiting++}}}
+    if(p.asked){if(simT-p.askT>180&&simT>=ST.lastReq+25){issueReq(p,p.rk,true)}continue}
+    if(simT>=p.rAt&&simT>=ST.lastReq+25&&waiting<2){issueReq(p,p.rk,false);waiting++}}}
 function setSelf(on){ST.on=on;document.body.classList.toggle('self',on);
   const b=document.getElementById('stToggle');b.setAttribute('aria-pressed',on);b.textContent='Self training: '+(on?'on':'off');
-  if(on){ST.nextArr=simT+10+Math.random()*60;say('Self training on. Planes will call you. Switch to Controller to answer by typing.','ok')}
+  if(on){ST.nextDep=simT+2;ST.nextArr=simT+10+Math.random()*60;say('Self training on, config '+ST.cfg+' (active: '+ST.act.join(', ')+'). Planes will call you. Switch to Controller to answer by typing.','ok')}
   else{try{speechSynthesis.cancel()}catch(e){}say('Self training off.','ok')}}
-{const dep=document.getElementById('stDep');rwyEnds().forEach(n=>dep.add(new Option(n,n)));dep.value=rwyEnds().includes('30L')?'30L':dep.options[0].value;ST.dep=dep.value;
-  dep.onchange=()=>{ST.dep=dep.value};
+{const dep=document.getElementById('stDep');Object.keys(CFG).forEach(k=>dep.add(new Option(k,k)));dep.value=ST.cfg;
+  dep.onchange=()=>{ST.cfg=dep.value;ST.act=CFG[ST.cfg];if(ST.on)say('Runway config '+ST.cfg+': active runways '+ST.act.join(', ')+'.','ok')};
   document.getElementById('stToggle').onclick=()=>{if(netMode==='viewer')return;setSelf(!ST.on)};
+  document.getElementById('stDeps').onchange=e=>{ST.deps=e.target.checked;ST.nextDep=simT+2};
   document.getElementById('stAuto').onchange=e=>{ST.auto=e.target.checked;ST.nextArr=simT+10+Math.random()*60};
   document.getElementById('stSpeak').onchange=e=>{ST.speak=e.target.checked;if(!ST.speak){try{speechSynthesis.cancel()}catch(x){}}};
   const tc=document.getElementById('tpCmd');tc.addEventListener('keydown',e=>{if(e.key==='Enter'&&tc.value.trim()){const v=tc.value;tc.value='';run(v)}})}
@@ -900,6 +920,21 @@ document.getElementById('arrive').onclick=()=>spawnArrival({rwy:arRw.value,gate:
 function newCS(){let c;do{c=AIR[Math.floor(Math.random()*AIR.length)]+(100+Math.floor(Math.random()*890))}while(planes.has(c));document.getElementById('cs').value=c;document.getElementById('sq').value=String(1000+Math.floor(Math.random()*6000))}
 
 /* ---- populate ramp ---- */
+const rampNum=r=>+(r.replace(/^[A-Z]+/,'').replace(/\D.*$/,''))||0;
+function rampZone(r){const c=r[0],n=rampNum(r);
+    if(r.startsWith('GA'))return null;
+    if(c==='A'||c==='B'||(c==='C'&&n<=8))return{t:['E75L','CRJ7','CRJ9'],a:['DAL','EDV','SKW','DAL']};
+    if(c==='C')return{t:['B738','B739','A320','A321','A319','A21N'],a:['DAL']};
+    if(c==='D')return{t:['B738','A320','A321','B739','A319'],a:['DAL']};
+    if(c==='F')return{t:(n===10||n===12||n===14)?['A333','B763','B752']:['B738','A320','A321','B739','A21N'],a:['DAL']};
+    if(c==='G')return{t:n>=1&&n<=9?['A333','B763','B788']:['B738','A320','A321','B739'],a:['DAL']};
+    if(c==='E')return n===1?{t:['E75L','B738'],a:['ASA','QXE']}:n===3?{t:['A319','A21N','BCS3'],a:['ACA','EIN']}:n<=10?{t:['B738','A320','E75L','B739'],a:['UAL','SKW']}:{t:['A321','B738','A320','E75L'],a:['AAL','ENY']};
+    if(c==='H')return n<=9?{t:['B738','A320','A321'],a:['SCX']}:{t:['B738','B739'],a:['SWA','JBU','FFT']};
+    return{t:['B738','A320'],a:['DAL']}}
+const RAMP_DESTS=['KORD','KDEN','KATL','KLAX','KSEA','KJFK','KDFW','KLGA','KPHX','KBOS','KLAS','KSLC'];
+const rampCS=pfx=>{for(let i=0;i<50;i++){const c=pfx+(100+Math.floor(Math.random()*8900));if(!planes.has(c))return c}return pfx+Date.now()%9999};
+const rampSq=()=>{let q='';for(let i=0;i<4;i++)q+=Math.floor(Math.random()*8);return q};
+
 function fillRamp(){
   if(netMode==='viewer')return;
   const rnd=a=>a[Math.floor(Math.random()*a.length)];
