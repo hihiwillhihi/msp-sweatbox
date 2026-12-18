@@ -82,7 +82,7 @@ body.self #joinCard{display:none!important}
 </head>
 <body>
 <header>
-  <h1>MSP ground sweatbox <span id="ver" style="font-size:11px;font-weight:600;color:var(--mute,#8a94a3);border:1px solid #3a4452;border-radius:6px;padding:1px 6px;margin-left:6px;vertical-align:middle">v1.1.1</span></h1>
+  <h1>MSP ground sweatbox <span id="ver" style="font-size:11px;font-weight:600;color:var(--mute,#8a94a3);border:1px solid #3a4452;border-radius:6px;padding:1px 6px;margin-left:6px;vertical-align:middle">v1.1.2</span></h1>
   <span class="seg" role="group" aria-label="View">
     <button id="vIns" aria-pressed="true">Instructor</button>
     <button id="vAtc" aria-pressed="false">Controller</button>
@@ -352,13 +352,9 @@ let errCount=0;
 function say(t,k='msg'){if(k==='err')errCount++;if(quietSay&&k!=='ok')return;const d=document.createElement('div');d.className=k;const m=Math.floor(simT/60),s=Math.floor(simT%60);d.textContent=String(m).padStart(2,'0')+':'+String(s).padStart(2,'0')+'  '+t;logEl.appendChild(d);while(logEl.children.length>60)logEl.removeChild(logEl.firstChild);logEl.scrollTop=logEl.scrollHeight;
   if(k==='err'){tpErr=t;tpErrT=simT}tpRender()}
 let tpErr='',tpErrT=-99;
-function tpRender(){if(!ST.on)return;const rows=[];
-  for(const p of planes.values()){if(p.asked&&p.rk){let q;try{q=reqText(p,p.rk)}catch(e){continue}rows.push([p.askT||0,p.cs,callTxt(p.cs)+' ('+p.type+'): '+q.t])}}
-  rows.sort((a,b)=>a[0]-b[0]);const key=JSON.stringify(rows)+(simT-tpErrT<10?tpErr:'');if(tpRender.k===key)return;tpRender.k=key;
-  tpLog.textContent='';
-  for(const r of rows){const d=document.createElement('div');d.className='req';d.textContent=r[2];d.style.cursor='pointer';d.onclick=()=>{const c=document.getElementById('tpCmd');c.value=r[1]+' ';c.focus()};tpLog.appendChild(d)}
-  if(!rows.length){const d=document.createElement('div');d.className='msg';d.style.opacity='.6';d.textContent='No calls waiting.';tpLog.appendChild(d)}
-  if(simT-tpErrT<10){const d=document.createElement('div');d.className='err';d.textContent=tpErr;tpLog.appendChild(d)}}
+function tpRender(){if(!ST.on)return;const key=simT-tpErrT<10?tpErr:'';if(tpRender.k===key)return;tpRender.k=key;
+  /* no call history or list on purpose: the controller has to remember what the planes asked */
+  tpLog.textContent='';if(key){const d=document.createElement('div');d.className='err';d.textContent=key;tpLog.appendChild(d)}}
 function startPath(p,path,reason,extra={}){p.path=path;p.ps=0;p.stopReason=reason;p.cleared=extra.cleared||new Set();p.mode=extra.mode||'taxi';p.gw=p.gw;p.parkTo=null}
 /* default hold point for "HS <runway>": full length, unless the instructor names the intersection taxiway */
 const ENTRY={'30L':{A:'A1',B:'A1',W:'W1'},'30R':{P:'P1'},'12L':{P:'P10',Q:'P10',R:'R10'},'12R':{A:'A10',B:'A10',Y:'W10',W:'W10'},'17':{L:'L10',K:'K10',W:'K10'},'4':{'*':'K'},'22':{'*':'C10'}};
